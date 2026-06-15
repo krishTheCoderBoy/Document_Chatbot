@@ -1,0 +1,26 @@
+# Web framework
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+python-multipart==0.0.12
+
+# Auth
+passlib[bcrypt]==1.7.4
+python-jose[cryptography]==3.3.0
+pydantic[email]==2.10.3
+pydantic-settings==2.6.1
+
+# Database
+sqlalchemy==2.0.36
+
+# Vector DB
+chromadb==0.5.23
+
+# Embeddings
+sentence-transformers==3.3.1
+
+# LLM — OpenRouter uses the OpenAI-compatible SDK
+openai==1.57.2
+
+# Document extraction (already in extraction_copy venv — listed for reference)
+# fitz / PyMuPDF, pdfplumber, python-docx, openpyxl, python-pptx,
+# pandas, numpy, Pillow, opencv-python-headless, easyocr, langchain-core
