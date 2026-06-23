@@ -6,8 +6,10 @@ import toast from "react-hot-toast";
 import {
   Upload, FileText, FileSpreadsheet, Presentation, Image,
   Trash2, MessageSquare, Clock, CheckCircle, XCircle, Loader,
-  FilePlus,
+  FilePlus, Database, Sparkles,
 } from "lucide-react";
+import { createKnowledgeBase } from "../api/knowledgeBaseApi";
+import { useChat } from "../context/ChatContext";
 
 const EXT_ICONS = {
   ".pdf":   <FileText className="w-5 h-5 text-red-500" />,
@@ -45,7 +47,9 @@ function StatusBadge({ status }) {
 export default function DocumentsPage() {
   const [docs, setDocs]       = useState([]);
   const [uploading, setUploading] = useState(false);
+  const [creatingKB, setCreatingKB] = useState(null); // doc id being promoted to KB
   const navigate              = useNavigate();
+  const { startNewChat, uploadFiles } = useChat();
 
   async function fetchDocs() {
     try {
@@ -111,6 +115,30 @@ export default function DocumentsPage() {
       setDocs((prev) => prev.filter((d) => d.id !== id));
     } catch {
       toast.error("Delete failed");
+    }
+  }
+
+  async function handleOpenWorkspace(doc) {
+    try {
+      const chatId = await startNewChat();
+      // Navigate to workspace — uploadFiles will attach this doc after redirect
+      navigate("/workspace", { state: { preloadDocId: doc.id, preloadDocName: doc.original_name } });
+    } catch {
+      toast.error("Failed to open workspace");
+    }
+  }
+
+  async function handleCreateKB(doc) {
+    const name = window.prompt("Knowledge Base name:", doc.original_name.replace(/\.[^.]+$/, ""));
+    if (!name) return;
+    setCreatingKB(doc.id);
+    try {
+      await createKnowledgeBase(name, null, [doc.id]);
+      toast.success(`Knowledge base "${name}" created!`);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Failed to create KB");
+    } finally {
+      setCreatingKB(null);
     }
   }
 
@@ -191,15 +219,34 @@ export default function DocumentsPage() {
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   {doc.status === "ready" && (
-                    <button
-                      onClick={() => navigate("/chat", { state: { documentId: doc.id, documentName: doc.original_name } })}
-                      className="flex items-center gap-2 bg-brand-600 hover:bg-brand-700 text-white text-sm font-medium px-4 py-2 rounded-xl transition"
-                    >
-                      <MessageSquare className="w-4 h-4" />
-                      Chat
-                    </button>
+                    <>
+                      <button
+                        onClick={() => handleOpenWorkspace(doc)}
+                        className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium px-3 py-2 rounded-xl transition"
+                        title="Open in Workspace"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Workspace
+                      </button>
+                      <button
+                        onClick={() => navigate("/chat", { state: { documentId: doc.id, documentName: doc.original_name } })}
+                        className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-3 py-2 rounded-xl transition"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        Chat
+                      </button>
+                      <button
+                        onClick={() => handleCreateKB(doc)}
+                        disabled={creatingKB === doc.id}
+                        className="flex items-center gap-1.5 border border-indigo-300 text-indigo-700 hover:bg-indigo-50 text-sm font-medium px-3 py-2 rounded-xl transition disabled:opacity-50"
+                        title="Create Knowledge Base"
+                      >
+                        {creatingKB === doc.id ? <Loader className="w-3.5 h-3.5 animate-spin" /> : <Database className="w-3.5 h-3.5" />}
+                        KB
+                      </button>
+                    </>
                   )}
                   <button
                     onClick={() => deleteDoc(doc.id, doc.original_name)}

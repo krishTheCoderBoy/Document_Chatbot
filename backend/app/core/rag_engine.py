@@ -1,13 +1,14 @@
 """
 RAG Engine — ChromaDB + sentence-transformers embeddings + LLM chat.
-Supports OpenAI, Anthropic, or a simple local fallback.
+Supports multi-document, knowledge base, notes, screenshot, and reference chat contexts.
+RAG priority: screenshot > uploaded docs > knowledge base > reference chat > notes > general LLM
 """
 from __future__ import annotations
 
 import json
 import logging
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Tuple, Optional, Dict, Any
 
 import chromadb
 from chromadb.config import Settings as ChromaSettings
@@ -44,7 +45,6 @@ def _get_chroma() -> chromadb.PersistentClient:
 # ─── Chunking ─────────────────────────────────────────────────────────────────
 
 def _chunk_text(text: str, chunk_size: int = 512, overlap: int = 64) -> List[str]:
-    """Simple word-boundary chunker with overlap."""
     words = text.split()
     chunks = []
     i = 0
@@ -59,14 +59,10 @@ def _chunk_text(text: str, chunk_size: int = 512, overlap: int = 64) -> List[str
 # ─── Ingest ───────────────────────────────────────────────────────────────────
 
 def ingest_extraction_result(collection_name: str, extraction_result: dict) -> int:
-    """
-    Takes the dict returned by extract_document() and stores all text/table/code
-    chunks into a ChromaDB collection.  Returns total chunks stored.
-    """
+    """Stores all text/table/code chunks into a ChromaDB collection. Returns total chunks stored."""
     client = _get_chroma()
     model  = _get_embed_model()
 
-    # Delete existing collection to allow re-ingestion
     try:
         client.delete_collection(collection_name)
     except Exception:
@@ -89,14 +85,12 @@ def ingest_extraction_result(collection_name: str, extraction_result: dict) -> i
         item_type   = item.get("type", "text")
         meta        = item.get("meta", {})
 
-        # Normalise content to string
         if isinstance(raw_content, dict):
             raw_content = raw_content.get("ocr_text", "") or str(raw_content)
         raw_content = str(raw_content).strip()
         if not raw_content:
             continue
 
-        # Chunk long texts; keep code/tables as single chunks
         if item_type in ("code", "table") or len(raw_content.split()) <= 512:
             texts_to_add = [raw_content]
         else:
@@ -107,13 +101,12 @@ def ingest_extraction_result(collection_name: str, extraction_result: dict) -> i
             if not chunk:
                 continue
             chunk_meta = {
-                "item_type":  item_type,
-                "doc_path":   doc_path,
-                "format":     fmt,
-                "item_index": idx,
+                "item_type":   item_type,
+                "doc_path":    doc_path,
+                "format":      fmt,
+                "item_index":  idx,
                 "chunk_index": ci,
             }
-            # Flatten meta values to str/int/float/bool (ChromaDB requirement)
             for k, v in meta.items():
                 if isinstance(v, (str, int, float, bool)):
                     chunk_meta[k] = v
@@ -127,7 +120,6 @@ def ingest_extraction_result(collection_name: str, extraction_result: dict) -> i
     if not all_texts:
         return 0
 
-    # Embed in batches of 128
     BATCH = 128
     for start in range(0, len(all_texts), BATCH):
         batch_texts = all_texts[start: start + BATCH]
@@ -141,14 +133,104 @@ def ingest_extraction_result(collection_name: str, extraction_result: dict) -> i
             ids=batch_ids,
         )
 
-    log.info(f"Ingested {len(all_texts)} chunks into collection '{collection_name}'")
+    log.info(f"Ingested {len(all_texts)} chunks into '{collection_name}'")
     return len(all_texts)
+
+
+def ingest_into_kb_collection(kb_collection_name: str, document_collection_name: str, doc_original_name: str) -> int:
+    """
+    Copies all chunks from a document collection into a KB collection,
+    adding doc_original_name to each chunk's metadata.
+    Returns number of chunks copied.
+    """
+    client = _get_chroma()
+    model  = _get_embed_model()
+
+    try:
+        src = client.get_collection(document_collection_name)
+    except Exception:
+        log.warning(f"Source collection '{document_collection_name}' not found")
+        return 0
+
+    count = src.count()
+    if count == 0:
+        return 0
+
+    results = src.get(include=["documents", "metadatas", "embeddings"])
+    docs  = results.get("documents", [])
+    metas = results.get("metadatas", [])
+    ids   = results.get("ids", [])
+    embeddings = results.get("embeddings", [])
+
+    try:
+        kb_col = client.get_collection(kb_collection_name)
+    except Exception:
+        kb_col = client.create_collection(
+            name=kb_collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )
+
+    new_ids   = [f"kb_{kb_collection_name}_{i}" for i in range(len(docs))]
+    new_metas = []
+    for m in metas:
+        nm = dict(m)
+        nm["source_doc"] = doc_original_name
+        new_metas.append(nm)
+
+    BATCH = 128
+    for start in range(0, len(docs), BATCH):
+        kb_col.add(
+            documents=docs[start: start + BATCH],
+            embeddings=embeddings[start: start + BATCH],
+            metadatas=new_metas[start: start + BATCH],
+            ids=new_ids[start: start + BATCH],
+        )
+
+    log.info(f"Copied {len(docs)} chunks into KB collection '{kb_collection_name}'")
+    return len(docs)
+
+
+def ingest_note(user_notes_collection: str, note_id: int, title: str, content: str) -> None:
+    """Store a note as searchable chunks in user's notes collection."""
+    client = _get_chroma()
+    model  = _get_embed_model()
+
+    try:
+        col = client.get_collection(user_notes_collection)
+    except Exception:
+        col = client.create_collection(
+            name=user_notes_collection,
+            metadata={"hnsw:space": "cosine"},
+        )
+
+    full_text = f"{title}\n\n{content}"
+    chunks = _chunk_text(full_text) if len(full_text.split()) > 512 else [full_text]
+
+    texts, metas, ids = [], [], []
+    for ci, chunk in enumerate(chunks):
+        texts.append(chunk)
+        metas.append({"note_id": note_id, "title": title, "chunk_index": ci})
+        ids.append(f"note_{note_id}_{ci}")
+
+    if not texts:
+        return
+
+    # Remove any existing chunks for this note_id before re-inserting
+    try:
+        existing = col.get(where={"note_id": note_id})
+        if existing.get("ids"):
+            col.delete(ids=existing["ids"])
+    except Exception:
+        pass
+
+    embeddings = model.encode(texts, show_progress_bar=False).tolist()
+    col.add(documents=texts, embeddings=embeddings, metadatas=metas, ids=ids)
 
 
 # ─── Retrieval ────────────────────────────────────────────────────────────────
 
 def retrieve(collection_name: str, query: str, top_k: int = 6) -> List[dict]:
-    """Return top-k chunks with their metadata."""
+    """Return top-k chunks with their metadata from a single collection."""
     client = _get_chroma()
     model  = _get_embed_model()
 
@@ -158,32 +240,70 @@ def retrieve(collection_name: str, query: str, top_k: int = 6) -> List[dict]:
         return []
 
     query_emb = model.encode([query], show_progress_bar=False).tolist()
-    results   = collection.query(
+    n = min(top_k, collection.count())
+    if n == 0:
+        return []
+
+    results = collection.query(
         query_embeddings=query_emb,
-        n_results=min(top_k, collection.count()),
+        n_results=n,
         include=["documents", "metadatas", "distances"],
     )
 
     chunks = []
-    docs   = results.get("documents", [[]])[0]
-    metas  = results.get("metadatas", [[]])[0]
-    dists  = results.get("distances",  [[]])[0]
-
-    for doc, meta, dist in zip(docs, metas, dists):
-        chunks.append({
-            "text":      doc,
-            "metadata":  meta,
-            "score":     round(1 - dist, 4),  # cosine similarity
-        })
+    for doc, meta, dist in zip(
+        results.get("documents", [[]])[0],
+        results.get("metadatas", [[]])[0],
+        results.get("distances",  [[]])[0],
+    ):
+        chunks.append({"text": doc, "metadata": meta, "score": round(1 - dist, 4)})
     return chunks
 
 
-# ─── LLM chat ─────────────────────────────────────────────────────────────────
+def retrieve_multi(collection_names: List[str], query: str, top_k: int = 6) -> List[dict]:
+    """Retrieve from multiple collections and merge, dedup, sort by score."""
+    all_chunks: List[dict] = []
+    per_col = max(4, top_k // max(len(collection_names), 1))
+    for col in collection_names:
+        chunks = retrieve(col, query, top_k=per_col)
+        for c in chunks:
+            c["_col"] = col
+        all_chunks.extend(chunks)
 
-def _build_prompt(question: str, context_chunks: List[dict]) -> str:
+    # Sort by score descending, deduplicate by text
+    seen = set()
+    merged = []
+    for c in sorted(all_chunks, key=lambda x: x["score"], reverse=True):
+        key = c["text"][:120]
+        if key not in seen:
+            seen.add(key)
+            merged.append(c)
+
+    return merged[:top_k]
+
+
+def retrieve_from_text(text: str, query: str, top_k: int = 6) -> List[dict]:
+    """
+    Lightweight retrieval from raw text (e.g. screenshot OCR result).
+    Chunks the text and does a simple keyword-overlap scoring (no embeddings needed for small texts).
+    """
+    chunks = _chunk_text(text, chunk_size=200, overlap=40) if len(text.split()) > 200 else [text]
+    query_words = set(query.lower().split())
+    scored = []
+    for chunk in chunks:
+        chunk_words = set(chunk.lower().split())
+        score = len(query_words & chunk_words) / max(len(query_words), 1)
+        scored.append({"text": chunk, "metadata": {"item_type": "screenshot"}, "score": round(score, 4)})
+    scored.sort(key=lambda x: x["score"], reverse=True)
+    return scored[:top_k]
+
+
+# ─── Prompt builders ──────────────────────────────────────────────────────────
+
+def _build_prompt(question: str, context_chunks: List[dict], extra_context: str = "") -> str:
     context_parts = []
     for i, chunk in enumerate(context_chunks, 1):
-        meta = chunk["metadata"]
+        meta = chunk.get("metadata", {})
         loc  = ""
         if "page" in meta:
             loc = f" [Page {meta['page']}]"
@@ -191,34 +311,56 @@ def _build_prompt(question: str, context_chunks: List[dict]) -> str:
             loc = f" [Slide {meta['slide']}]"
         elif "sheet_name" in meta:
             loc = f" [Sheet: {meta['sheet_name']}]"
+        elif meta.get("item_type") == "screenshot":
+            loc = " [Screenshot]"
+        elif "source_doc" in meta:
+            loc = f" [Doc: {meta['source_doc']}]"
+        elif "title" in meta:
+            loc = f" [Note: {meta['title']}]"
         context_parts.append(f"[Source {i}{loc}]\n{chunk['text']}")
 
     context_str = "\n\n---\n\n".join(context_parts)
+    extra = f"\n\nADDITIONAL CONTEXT:\n{extra_context}" if extra_context else ""
 
-    return f"""You are an expert document analyst. Answer the user's question using ONLY the provided document excerpts.
+    return f"""You are an expert document analyst. Answer the user's question using ONLY the provided excerpts.
 Be precise, cite sources by their [Source N] label, and if the answer is not in the excerpts say so clearly.
 
-DOCUMENT EXCERPTS:
-{context_str}
+EXCERPTS:
+{context_str}{extra}
 
 QUESTION: {question}
 
 ANSWER (cite sources inline like [Source 1], [Source 2]):"""
 
 
-def _call_openrouter(prompt: str, model: str) -> str:
-    """
-    OpenRouter uses the OpenAI-compatible chat completions API.
-    Base URL: https://openrouter.ai/api/v1
-    """
+def _build_vision_prompt(question: str, screenshot_b64: str) -> list:
+    """Build a multimodal message list for vision-capable models."""
+    return [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/png;base64,{screenshot_b64}"},
+                },
+                {"type": "text", "text": question},
+            ],
+        }
+    ]
+
+
+# ─── LLM calls ────────────────────────────────────────────────────────────────
+
+def _call_openrouter(prompt: str | list, model: str) -> str:
     from openai import OpenAI
     client = OpenAI(
         api_key=settings.OPENROUTER_API_KEY,
         base_url="https://openrouter.ai/api/v1",
     )
+    messages = prompt if isinstance(prompt, list) else [{"role": "user", "content": prompt}]
     resp = client.chat.completions.create(
         model=model,
-        messages=[{"role": "user", "content": prompt}],
+        messages=messages,
         temperature=0.1,
         max_tokens=1024,
         extra_headers={
@@ -229,18 +371,37 @@ def _call_openrouter(prompt: str, model: str) -> str:
     return resp.choices[0].message.content.strip()
 
 
-def _call_no_key(prompt: str) -> str:
-    """Extractive fallback when no API key is configured."""
+def _call_with_fallback(prompt: str | list, requested_model: str) -> Tuple[str, str]:
+    """Try requested_model, fall back through all AVAILABLE_MODELS. Returns (answer, model_used)."""
+    from .config import AVAILABLE_MODELS
+    all_model_ids = [requested_model] + [
+        m.model_id for m in AVAILABLE_MODELS if m.model_id != requested_model
+    ]
+    last_error = None
+    for attempt_model in all_model_ids:
+        try:
+            answer = _call_openrouter(prompt, attempt_model)
+            return answer, attempt_model
+        except Exception as e:
+            err_str = str(e)
+            if "429" in err_str or "rate" in err_str.lower():
+                log.warning(f"Rate-limited on {attempt_model}, trying next…")
+                last_error = e
+                continue
+            if "404" in err_str or "No endpoints found" in err_str:
+                log.warning(f"Model unavailable {attempt_model}, trying next…")
+                last_error = e
+                continue
+            log.error(f"OpenRouter error ({attempt_model}): {e}")
+            return f"LLM error: {e}", attempt_model
+
     return (
-        "No OPENROUTER_API_KEY configured. "
-        "Please set it in your .env file.\n\n"
-        "Relevant excerpts from your document:\n\n"
-        + "\n\n---\n\n".join(
-            c["text"][:400] for c in prompt.split("[Source")[:4]
-            if isinstance(c, str)
-        )[:1200]
+        f"All models unavailable or rate-limited. Please wait and retry.\nLast error: {last_error}",
+        requested_model,
     )
 
+
+# ─── Main RAG entry points ────────────────────────────────────────────────────
 
 def chat_with_document(
     collection_name: str,
@@ -249,52 +410,110 @@ def chat_with_document(
     provider: Optional[str] = None,
     model: Optional[str] = None,
 ) -> Tuple[str, List[dict]]:
-    """
-    Full RAG pipeline: retrieve → build prompt → call LLM via OpenRouter.
-    On 429 rate-limit, automatically falls back through all other available
-    models until one succeeds.  Returns (answer_text, source_chunks).
-    """
+    """Single-document RAG (backward compat)."""
     chunks = retrieve(collection_name, question, top_k=top_k)
     if not chunks:
         return "No relevant content found in the document for this question.", []
 
     if not settings.OPENROUTER_API_KEY:
-        return _call_no_key(""), chunks
+        return "No OPENROUTER_API_KEY configured. Please set it in your .env file.", chunks
 
-    prompt         = _build_prompt(question, chunks)
+    prompt = _build_prompt(question, chunks)
+    answer, model_used = _call_with_fallback(prompt, model or settings.LLM_MODEL)
+    return answer, chunks
+
+
+def chat_with_context(
+    question: str,
+    # Priority-ordered context inputs
+    screenshot_text: Optional[str] = None,        # 1. Screenshot OCR text
+    document_collections: Optional[List[str]] = None,  # 2. Uploaded docs (collection names)
+    kb_collection: Optional[str] = None,          # 3. Knowledge base collection
+    reference_chat_summary: Optional[str] = None, # 4. Reference chat summary
+    notes_collection: Optional[str] = None,       # 5. Notes collection
+    top_k: int = 6,
+    model: Optional[str] = None,
+) -> Tuple[str, List[dict], str]:
+    """
+    Full RAG with priority-based context selection.
+    Returns (answer, source_chunks, context_type_used).
+
+    Priority:
+    1. Screenshot context (vision or OCR-based)
+    2. Uploaded document(s) context
+    3. Knowledge base context
+    4. Reference chat context
+    5. Notes context
+    6. General LLM (no context)
+    """
+    if not settings.OPENROUTER_API_KEY:
+        return "No OPENROUTER_API_KEY configured. Please set it in your .env file.", [], "none"
+
     requested_model = model or settings.LLM_MODEL
 
-    # Build fallback list: requested model first, then every other model
-    from .config import AVAILABLE_MODELS
-    all_model_ids   = [requested_model] + [
-        m.model_id for m in AVAILABLE_MODELS if m.model_id != requested_model
-    ]
+    # 1. Screenshot context
+    if screenshot_text:
+        chunks = retrieve_from_text(screenshot_text, question, top_k=top_k)
+        extra = f"[Screenshot content extracted via OCR]\n{screenshot_text[:800]}"
+        prompt = _build_prompt(question, chunks, extra_context=extra)
+        answer, _ = _call_with_fallback(prompt, requested_model)
+        return answer, chunks, "screenshot"
 
-    last_error = None
-    for attempt_model in all_model_ids:
-        try:
-            answer = _call_openrouter(prompt, attempt_model)
-            if attempt_model != requested_model:
-                log.info(f"Fell back to {attempt_model} after rate-limit on {requested_model}")
-                # Prepend a small notice so the user knows which model answered
-                answer = f"[Answered by {attempt_model} — original model was rate-limited]\n\n{answer}"
-            return answer, chunks
-        except Exception as e:
-            err_str = str(e)
-            if "429" in err_str or "rate" in err_str.lower():
-                log.warning(f"Rate-limited on {attempt_model}, trying next…")
-                last_error = e
-                continue
-            if "404" in err_str or "No endpoints found" in err_str:
-                log.warning(f"Model unavailable on {attempt_model} (404), trying next…")
-                last_error = e
-                continue
-            # Other errors — stop immediately
-            log.error(f"OpenRouter error (model={attempt_model}): {e}")
-            return f"LLM error: {e}", chunks
+    # 2. Uploaded documents
+    if document_collections:
+        chunks = retrieve_multi(document_collections, question, top_k=top_k)
+        if chunks:
+            prompt = _build_prompt(question, chunks)
+            answer, _ = _call_with_fallback(prompt, requested_model)
+            return answer, chunks, "document"
 
+    # 3. Knowledge base
+    if kb_collection:
+        chunks = retrieve(kb_collection, question, top_k=top_k)
+        if chunks:
+            prompt = _build_prompt(question, chunks)
+            answer, _ = _call_with_fallback(prompt, requested_model)
+            return answer, chunks, "knowledge_base"
+
+    # 4. Reference chat summary as additional context
+    if reference_chat_summary:
+        extra = f"[Reference chat context]\n{reference_chat_summary}"
+        prompt = _build_prompt(question, [], extra_context=extra)
+        answer, _ = _call_with_fallback(prompt, requested_model)
+        return answer, [], "reference_chat"
+
+    # 5. Notes
+    if notes_collection:
+        chunks = retrieve(notes_collection, question, top_k=top_k)
+        if chunks:
+            prompt = _build_prompt(question, chunks)
+            answer, _ = _call_with_fallback(prompt, requested_model)
+            return answer, chunks, "notes"
+
+    # 6. No context — guard response
     return (
-        f"All models are currently unavailable or rate-limited. Please wait 30 seconds and try again.\n"
-        f"Last error: {last_error}",
-        chunks,
+        "Please upload a document or select a knowledge base from existing knowledge bases to start chatting.",
+        [],
+        "none",
     )
+
+
+def search_documents(collection_names: List[str], query: str, top_k: int = 10) -> List[dict]:
+    """Search across multiple document collections. Returns enriched results."""
+    return retrieve_multi(collection_names, query, top_k=top_k)
+
+
+def summarize_chat_for_reference(messages: List[Dict[str, Any]], model: Optional[str] = None) -> str:
+    """Produce a concise summary of a chat for use as reference context."""
+    if not messages or not settings.OPENROUTER_API_KEY:
+        return ""
+
+    history_text = "\n".join(
+        f"{m['role'].upper()}: {m['content'][:300]}" for m in messages[:20]
+    )
+    prompt = (
+        f"Summarize this conversation in 3-5 sentences capturing the key topics, "
+        f"documents discussed, and conclusions reached:\n\n{history_text}\n\nSUMMARY:"
+    )
+    answer, _ = _call_with_fallback(prompt, model or settings.LLM_MODEL)
+    return answer

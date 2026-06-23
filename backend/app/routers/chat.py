@@ -257,9 +257,9 @@ async def upload_files(
             # Create a document record in the database
             doc = Document(
                 user_id=current_user.id,
+                filename=file.filename,
                 original_name=file.filename,
-                file_path=str(file_path),
-                status="uploaded",  # Mark as uploaded, can be "ready" after processing
+                status="uploaded",
                 total_chunks=0,
                 collection_name=f"doc_{current_user.id}_{int(datetime.now(timezone.utc).timestamp() * 1000)}",
             )

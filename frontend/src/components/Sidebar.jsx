@@ -1,435 +1,215 @@
-// import { NavLink, useNavigate } from "react-router-dom";
-// import { useAuth } from "../context/AuthContext";
-// import { FileText, MessageSquare, Upload, LogOut, Sparkles } from "lucide-react";
-
-// const links = [
-//   { to: "/",        icon: <Upload className="w-5 h-5" />,         label: "Documents" },
-//   { to: "/chat",    icon: <MessageSquare className="w-5 h-5" />,  label: "Chat" },
-// ];
-
-// export default function Sidebar() {
-//   const { user, logout } = useAuth();
-//   const navigate = useNavigate();
-
-//   function handleLogout() {
-//     logout();
-//     navigate("/login");
-//   }
-
-//   return (
-//     <aside className="flex flex-col w-64 bg-brand-900 h-full text-white shrink-0">
-//       {/* Logo */}
-//       <div className="flex items-center gap-3 px-6 py-6 border-b border-brand-800">
-//         <div className="p-2 bg-brand-700 rounded-xl">
-//           <Sparkles className="w-5 h-5 text-brand-200" />
-//         </div>
-//         <div>
-//           <p className="font-bold text-lg leading-none">DocRAG</p>
-//           <p className="text-brand-400 text-xs mt-0.5">AI Document Chat</p>
-//         </div>
-//       </div>
-
-//       {/* Nav */}
-//       <nav className="flex-1 px-4 py-6 space-y-1">
-//         {links.map((l) => (
-//           <NavLink
-//             key={l.to}
-//             to={l.to}
-//             end={l.to === "/"}
-//             className={({ isActive }) =>
-//               `flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all duration-150 ${
-//                 isActive
-//                   ? "bg-brand-600 text-white shadow-lg"
-//                   : "text-brand-300 hover:bg-brand-800 hover:text-white"
-//               }`
-//             }
-//           >
-//             {l.icon}
-//             {l.label}
-//           </NavLink>
-//         ))}
-//       </nav>
-
-//       {/* User */}
-//       <div className="px-4 py-4 border-t border-brand-800">
-//         <div className="flex items-center gap-3 px-4 py-3 rounded-xl bg-brand-800">
-//           <div className="w-8 h-8 rounded-full bg-brand-600 flex items-center justify-center text-sm font-bold">
-//             {user?.username?.[0]?.toUpperCase()}
-//           </div>
-//           <div className="flex-1 min-w-0">
-//             <p className="text-sm font-medium truncate">{user?.username}</p>
-//             <p className="text-brand-400 text-xs truncate">{user?.email}</p>
-//           </div>
-//           <button onClick={handleLogout} title="Logout" className="text-brand-400 hover:text-red-400 transition">
-//             <LogOut className="w-4 h-4" />
-//           </button>
-//         </div>
-//       </div>
-//     </aside>
-//   );
-// }
-
-
-
-
-
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { useAuth } from "../context/AuthContext";
-
+import { useState, useEffect, useCallback } from 'react';
 import {
-  Menu,
-  Plus,
-  Search,
-  StickyNote,
-  MessageSquare,
-  MoreHorizontal,
-  Pencil,
-  Trash2,
-  LogOut,
-  Sparkles,
-} from "lucide-react";
+  Sparkles, Plus, Search, StickyNote, MessageSquare,
+  ChevronLeft, ChevronRight, Trash2, LogOut, Loader2,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { useChat } from '../context/ChatContext';
+import { getChatHistory, deleteChat } from '../api/chatApi';
+import { useNavigate, useLocation } from 'react-router-dom';
+import toast from 'react-hot-toast';
 
 export default function Sidebar() {
   const { user, logout } = useAuth();
+  const { startNewChat, loadChat, chatId } = useChat();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [collapsed, setCollapsed] = useState(false);
-  const [searchTerm, setSearchTerm] = useState("");
+  const [searchTerm, setSearchTerm] = useState('');
+  const [groups, setGroups] = useState({ Today: [], Yesterday: [], Older: [] });
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [activeChatId, setActiveChatId] = useState(null);
 
-  // Dummy history
-  const [history, setHistory] = useState([
-    {
-      id: 1,
-      title: "What is Seaborn",
-    },
-    {
-      id: 2,
-      title: "Summarize this document",
-    },
-    {
-      id: 3,
-      title: "Explain Machine Learning",
-    },
-    {
-      id: 4,
-      title: "Generate Python Code",
-    },
-  ]);
+  const fetchHistory = useCallback(async () => {
+    setLoadingHistory(true);
+    try {
+      const data = await getChatHistory();
+      setGroups(data.groups || {});
+    } catch {
+      // silently ignore — user may not have chats yet
+    } finally {
+      setLoadingHistory(false);
+    }
+  }, []);
 
-  const [activeMenu, setActiveMenu] = useState(null);
+  useEffect(() => {
+    fetchHistory();
+  }, [fetchHistory, chatId]);
 
-  const filteredHistory = history.filter((chat) =>
-    chat.title.toLowerCase().includes(searchTerm.toLowerCase())
-  );
-
-  const handleLogout = () => {
-    logout();
-    navigate("/login");
+  const handleNewChat = async () => {
+    try {
+      const id = await startNewChat();
+      setActiveChatId(id);
+      navigate('/workspace');
+    } catch {
+      toast.error('Failed to create new chat');
+    }
   };
 
-  const handleRename = (id) => {
-    const newName = prompt("Rename chat");
+  const handleSelectChat = async (chat) => {
+    try {
+      setActiveChatId(chat.id);
+      await loadChat(chat.id);
+      navigate('/workspace');
+    } catch {
+      toast.error('Failed to load chat');
+    }
+  };
 
-    if (!newName) return;
+  const handleDeleteChat = async (e, id) => {
+    e.stopPropagation();
+    try {
+      await deleteChat(id);
+      toast.success('Chat deleted');
+      fetchHistory();
+    } catch {
+      toast.error('Failed to delete chat');
+    }
+  };
 
-    setHistory((prev) =>
-      prev.map((chat) =>
-        chat.id === id
-          ? { ...chat, title: newName }
-          : chat
-      )
+  const filteredGroups = Object.entries(groups).reduce((acc, [label, chats]) => {
+    const filtered = (chats || []).filter(c =>
+      c.title.toLowerCase().includes(searchTerm.toLowerCase())
     );
-  };
+    if (filtered.length > 0) acc[label] = filtered;
+    return acc;
+  }, {});
 
-  const handleDelete = (id) => {
-    setHistory((prev) =>
-      prev.filter((chat) => chat.id !== id)
-    );
-  };
+  const isActive = (path) => location.pathname === path;
 
   return (
-    <aside
-      className={`
-        h-screen
-        bg-[#312E81]
-        text-white
-        flex
-        flex-col
-        transition-all
-        duration-300
-        ${collapsed ? "w-16" : "w-64"}
-      `}
-    >
-      {/* HEADER */}
-      <div className="border-b border-indigo-700">
-        <div className="flex items-center justify-between px-4 py-4">
-          {!collapsed && (
-            <div className="flex items-center gap-3">
-              <div className="p-2 bg-indigo-600 rounded-xl">
-                <Sparkles className="w-5 h-5" />
-              </div>
-
-              <div>
-                <h2 className="font-bold text-xl">
-                  DocRAG
-                </h2>
-
-                <p className="text-xs text-indigo-200">
-                  AI Document Chat
-                </p>
-              </div>
+    <div className={`flex flex-col h-full bg-indigo-900 text-white transition-all duration-300 ${collapsed ? 'w-16' : 'w-64'} flex-shrink-0`}>
+      {/* Header */}
+      <div className="flex items-center justify-between px-4 py-4 border-b border-indigo-800">
+        {!collapsed && (
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-indigo-400 flex items-center justify-center flex-shrink-0">
+              <Sparkles size={14} className="text-white" />
             </div>
-          )}
-
-          <button
-            onClick={() =>
-              setCollapsed(!collapsed)
-            }
-            className="p-2 rounded-lg hover:bg-indigo-700"
-          >
-            <Menu size={18} />
-          </button>
-        </div>
-      </div>
-
-      {/* NEW CHAT */}
-      <div className="p-4">
+            <div className="min-w-0">
+              <p className="text-sm font-bold truncate">DocRAG</p>
+              <p className="text-xs text-indigo-300 truncate">AI Workspace</p>
+            </div>
+          </div>
+        )}
         <button
-          className="
-            w-full
-            flex
-            items-center
-            justify-center
-            gap-2
-            bg-indigo-500
-            hover:bg-indigo-400
-            py-3
-            rounded-xl
-            font-medium
-          "
+          onClick={() => setCollapsed(v => !v)}
+          className="w-7 h-7 rounded-lg bg-indigo-800 hover:bg-indigo-700 flex items-center justify-center transition-colors flex-shrink-0"
         >
-          <Plus size={18} />
-
-          {!collapsed && "New Chat"}
+          {collapsed ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
         </button>
       </div>
 
-      {/* SEARCH */}
-      {!collapsed && (
-        <div className="px-4 pb-3">
-          <div className="relative">
-            <Search
-              size={16}
-              className="absolute left-3 top-3 text-indigo-300"
-            />
+      {/* New Chat */}
+      <div className="px-3 pt-3">
+        <button
+          onClick={handleNewChat}
+          title="New Chat"
+          className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 transition-colors ${collapsed ? 'justify-center' : ''}`}
+        >
+          <Plus size={16} className="flex-shrink-0" />
+          {!collapsed && <span className="text-sm font-medium">New Chat</span>}
+        </button>
+      </div>
 
+      {/* Search */}
+      {!collapsed && (
+        <div className="px-3 pt-3">
+          <div className="flex items-center gap-2 bg-indigo-800 rounded-xl px-3 py-2">
+            <Search size={14} className="text-indigo-400 flex-shrink-0" />
             <input
               type="text"
-              placeholder="Search chats..."
               value={searchTerm}
-              onChange={(e) =>
-                setSearchTerm(e.target.value)
-              }
-              className="
-                w-full
-                bg-indigo-800
-                rounded-xl
-                pl-10
-                pr-3
-                py-2
-                text-sm
-                outline-none
-                placeholder:text-indigo-300
-              "
+              onChange={e => setSearchTerm(e.target.value)}
+              placeholder="Search chats…"
+              className="flex-1 bg-transparent text-sm text-white placeholder-indigo-400 focus:outline-none"
             />
           </div>
         </div>
       )}
 
-      {/* NOTES */}
-      <div className="px-3">
+      {/* Notes */}
+      <div className="px-3 pt-2">
         <button
-          className="
-            w-full
-            flex
-            items-center
-            gap-3
-            px-3
-            py-3
-            rounded-xl
-            hover:bg-indigo-700
-          "
+          onClick={() => navigate('/notes')}
+          title="Notes"
+          className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl transition-colors ${
+            isActive('/notes')
+              ? 'bg-indigo-700 text-white'
+              : 'text-indigo-300 hover:bg-indigo-800 hover:text-white'
+          } ${collapsed ? 'justify-center' : ''}`}
         >
-          <StickyNote size={18} />
-
-          {!collapsed && "Notes"}
+          <StickyNote size={16} className="flex-shrink-0" />
+          {!collapsed && <span className="text-sm">Notes</span>}
         </button>
       </div>
 
-      {/* HISTORY */}
-      <div className="flex-1 overflow-y-auto mt-3 px-3">
-        {!collapsed && (
-          <div className="text-xs uppercase text-indigo-300 px-3 mb-2">
-            History
+      {/* History header */}
+      {!collapsed && (
+        <div className="px-4 pt-3 pb-1">
+          <p className="text-xs font-semibold text-indigo-400 uppercase tracking-wider">History</p>
+        </div>
+      )}
+
+      {/* History list */}
+      <div className="flex-1 overflow-y-auto px-3 pb-2 space-y-1">
+        {loadingHistory && !collapsed && (
+          <div className="flex justify-center py-4">
+            <Loader2 size={16} className="animate-spin text-indigo-400" />
           </div>
         )}
-
-        {filteredHistory.map((chat) => (
-          <div
-            key={chat.id}
-            className="
-              group
-              relative
-              flex
-              items-center
-              justify-between
-              px-3
-              py-3
-              rounded-xl
-              hover:bg-indigo-700
-              cursor-pointer
-              mb-1
-            "
-          >
-            <div className="flex items-center gap-3 overflow-hidden">
-              <MessageSquare size={16} />
-
-              {!collapsed && (
-                <span className="truncate text-sm">
-                  {chat.title}
-                </span>
-              )}
-            </div>
-
-            {!collapsed && (
-              <div className="relative">
+        {!loadingHistory && !collapsed && Object.keys(filteredGroups).length === 0 && (
+          <p className="text-xs text-indigo-400 text-center py-4">No chats yet</p>
+        )}
+        {!collapsed && Object.entries(filteredGroups).map(([label, chats]) => (
+          <div key={label}>
+            <p className="text-xs text-indigo-400 px-2 py-1.5">{label}</p>
+            {chats.map(chat => (
+              <div
+                key={chat.id}
+                onClick={() => handleSelectChat(chat)}
+                className={`group flex items-center gap-2 px-2 py-2 rounded-xl cursor-pointer transition-colors ${
+                  activeChatId === chat.id ? 'bg-indigo-700' : 'hover:bg-indigo-800'
+                }`}
+              >
+                <MessageSquare size={13} className="text-indigo-400 flex-shrink-0" />
+                <span className="flex-1 text-xs text-indigo-100 truncate">{chat.title || 'Untitled'}</span>
                 <button
-                  onClick={() =>
-                    setActiveMenu(
-                      activeMenu === chat.id
-                        ? null
-                        : chat.id
-                    )
-                  }
-                  className="
-                    opacity-0
-                    group-hover:opacity-100
-                  "
+                  onClick={(e) => handleDeleteChat(e, chat.id)}
+                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:text-red-400 text-indigo-400 transition-all"
                 >
-                  <MoreHorizontal size={16} />
+                  <Trash2 size={12} />
                 </button>
-
-                {activeMenu === chat.id && (
-                  <div
-                    className="
-                      absolute
-                      right-0
-                      mt-2
-                      w-40
-                      bg-white
-                      text-black
-                      rounded-lg
-                      shadow-xl
-                      z-50
-                    "
-                  >
-                    <button
-                      onClick={() =>
-                        handleRename(chat.id)
-                      }
-                      className="
-                        flex
-                        items-center
-                        gap-2
-                        w-full
-                        px-4
-                        py-2
-                        hover:bg-gray-100
-                      "
-                    >
-                      <Pencil size={14} />
-                      Rename
-                    </button>
-
-                    <button
-                      onClick={() =>
-                        handleDelete(chat.id)
-                      }
-                      className="
-                        flex
-                        items-center
-                        gap-2
-                        w-full
-                        px-4
-                        py-2
-                        hover:bg-gray-100
-                        text-red-500
-                      "
-                    >
-                      <Trash2 size={14} />
-                      Delete
-                    </button>
-                  </div>
-                )}
               </div>
-            )}
+            ))}
           </div>
         ))}
       </div>
 
-      {/* USER PROFILE */}
-      <div className="border-t border-indigo-700 p-3">
-        <div
-          className="
-            flex
-            items-center
-            gap-3
-            bg-indigo-800
-            rounded-xl
-            p-3
-          "
-        >
-          <div
-            className="
-              w-10
-              h-10
-              rounded-full
-              bg-indigo-500
-              flex
-              items-center
-              justify-center
-              font-bold
-            "
-          >
-            {user?.username?.[0]?.toUpperCase()}
+      {/* User footer */}
+      <div className="border-t border-indigo-800 px-3 py-3">
+        <div className={`flex items-center gap-2 ${collapsed ? 'justify-center' : ''}`}>
+          <div className="w-8 h-8 rounded-full bg-indigo-500 flex items-center justify-center flex-shrink-0 text-sm font-bold">
+            {user?.username?.[0]?.toUpperCase() || 'U'}
           </div>
-
           {!collapsed && (
             <>
               <div className="flex-1 min-w-0">
-                <div className="font-medium truncate">
-                  {user?.username}
-                </div>
-
-                <div className="text-xs text-indigo-300 truncate">
-                  {user?.email}
-                </div>
+                <p className="text-xs font-medium truncate">{user?.username}</p>
+                <p className="text-xs text-indigo-400 truncate">{user?.email}</p>
               </div>
-
               <button
-                onClick={handleLogout}
-                className="
-                  text-indigo-300
-                  hover:text-red-400
-                "
+                onClick={logout}
+                title="Logout"
+                className="p-1.5 rounded-lg hover:bg-red-500/20 text-indigo-400 hover:text-red-400 transition-colors"
               >
-                <LogOut size={18} />
+                <LogOut size={14} />
               </button>
             </>
           )}
         </div>
       </div>
-    </aside>
+    </div>
   );
 }
