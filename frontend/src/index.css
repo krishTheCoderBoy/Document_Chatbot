@@ -2,6 +2,46 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * Accent color system — Settings > Personalization writes one of the palettes
+ * below onto :root as --accent-50..900. Components that want to be
+ * theme-aware use var(--accent-*) instead of a hardcoded Tailwind color.
+ * Default matches the original hardcoded indigo palette (Doc AI Workspace default).
+ */
+:root {
+  --accent-50:  #eef2ff;
+  --accent-100: #e0e7ff;
+  --accent-200: #c7d2fe;
+  --accent-300: #a5b4fc;
+  --accent-400: #818cf8;
+  --accent-500: #6366f1;
+  --accent-600: #4f46e5;
+  --accent-700: #4338ca;
+  --accent-800: #3730a3;
+  --accent-900: #312e81;
+}
+
+:root[data-accent="blue"] {
+  --accent-50: #eff6ff; --accent-100: #dbeafe; --accent-200: #bfdbfe; --accent-300: #93c5fd; --accent-400: #60a5fa;
+  --accent-500: #3b82f6; --accent-600: #2563eb; --accent-700: #1d4ed8; --accent-800: #1e40af; --accent-900: #1e3a8a;
+}
+:root[data-accent="green"] {
+  --accent-50: #ecfdf5; --accent-100: #d1fae5; --accent-200: #a7f3d0; --accent-300: #6ee7b7; --accent-400: #34d399;
+  --accent-500: #10b981; --accent-600: #059669; --accent-700: #047857; --accent-800: #065f46; --accent-900: #064e3b;
+}
+:root[data-accent="rose"] {
+  --accent-50: #fff1f2; --accent-100: #ffe4e6; --accent-200: #fecdd3; --accent-300: #fda4af; --accent-400: #fb7185;
+  --accent-500: #f43f5e; --accent-600: #e11d48; --accent-700: #be123c; --accent-800: #9f1239; --accent-900: #881337;
+}
+:root[data-accent="amber"] {
+  --accent-50: #fffbeb; --accent-100: #fef3c7; --accent-200: #fde68a; --accent-300: #fcd34d; --accent-400: #fbbf24;
+  --accent-500: #f59e0b; --accent-600: #d97706; --accent-700: #b45309; --accent-800: #92400e; --accent-900: #78350f;
+}
+:root[data-accent="slate"] {
+  --accent-50: #f8fafc; --accent-100: #f1f5f9; --accent-200: #e2e8f0; --accent-300: #cbd5e1; --accent-400: #94a3b8;
+  --accent-500: #64748b; --accent-600: #475569; --accent-700: #334155; --accent-800: #1e293b; --accent-900: #0f172a;
+}
+
 @layer base {
   * { box-sizing: border-box; }
   html, body, #root {
@@ -13,7 +53,58 @@
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
   }
+
+  /* Dark mode — applied via `.dark` class on <html>, toggled by the theme setting */
+  html.dark body {
+    background-color: #111318;
+    color: #e5e7eb;
+  }
+  html.dark .bg-gray-50  { background-color: #16181d !important; }
+  html.dark .bg-white    { background-color: #1b1e24 !important; }
+  html.dark .bg-gray-100 { background-color: #24272e !important; }
+  html.dark .border-gray-100,
+  html.dark .border-gray-200 { border-color: #2b2f37 !important; }
+  html.dark .text-gray-900 { color: #f3f4f6 !important; }
+  html.dark .text-gray-800 { color: #e5e7eb !important; }
+  html.dark .text-gray-700 { color: #d1d5db !important; }
+  html.dark .text-gray-600 { color: #9ca3af !important; }
+  html.dark .text-gray-500 { color: #8b93a1 !important; }
 }
+
+/* Accent-aware utility classes — use these instead of bg-indigo / text-indigo where the
+   element should follow the user's chosen accent color. Existing indigo classes elsewhere
+   are unaffected (kept as-is to limit blast radius of this change). */
+@layer utilities {
+  .bg-accent-50  { background-color: var(--accent-50); }
+  .bg-accent-100 { background-color: var(--accent-100); }
+  .bg-accent-400 { background-color: var(--accent-400); }
+  .bg-accent-500 { background-color: var(--accent-500); }
+  .bg-accent-600 { background-color: var(--accent-600); }
+  .bg-accent-700 { background-color: var(--accent-700); }
+  .bg-accent-800 { background-color: var(--accent-800); }
+  .bg-accent-900 { background-color: var(--accent-900); }
+  .text-accent-300 { color: var(--accent-300); }
+  .text-accent-400 { color: var(--accent-400); }
+  .text-accent-500 { color: var(--accent-500); }
+  .text-accent-600 { color: var(--accent-600); }
+  .text-accent-700 { color: var(--accent-700); }
+  .border-accent-100 { border-color: var(--accent-100); }
+  .border-accent-200 { border-color: var(--accent-200); }
+  .border-accent-400 { border-color: var(--accent-400); }
+  .border-accent-500 { border-color: var(--accent-500); }
+  .ring-accent-400 { --tw-ring-color: var(--accent-400); }
+}
+
+/* Hand-written hover variants — these custom accent utilities aren't Tailwind-generated,
+   so hover: variants must be declared explicitly for each one actually used in JSX. */
+.hover\:bg-accent-50:hover  { background-color: var(--accent-50); }
+.hover\:bg-accent-500:hover { background-color: var(--accent-500); }
+.hover\:bg-accent-700:hover { background-color: var(--accent-700); }
+.hover\:bg-accent-800:hover { background-color: var(--accent-800); }
+.hover\:text-accent-700:hover { color: var(--accent-700); }
+.hover\:text-white:hover { color: #fff; }
+.hover\:border-accent-300:hover { border-color: var(--accent-300); }
+.focus\:ring-accent-400:focus { --tw-ring-color: var(--accent-400); }
 
 @layer utilities {
   .scrollbar-thin {

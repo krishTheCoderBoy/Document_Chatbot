@@ -1,39 +1,51 @@
-import { BrowserRouter, Routes, Route, Navigate, Outlet, useOutletContext } from 'react-router-dom';
+import { useEffect } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, Outlet } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ChatProvider } from './context/ChatContext';
 import AuthPage from './pages/AuthPage';
 import DocumentsPage from './pages/DocumentsPage';
-import ChatPage from './pages/ChatPage';
-import ChatWorkspace from './pages/ChatWorkspace';
 import NotesPage from './pages/NotesPage';
+import ChatPage from './pages/ChatPage';
+import SettingsPage from './pages/SettingsPage';
+import ArchivePage from './pages/ArchivePage';
+import AdminPage from './pages/AdminPage';
 import Sidebar from './components/Sidebar';
-import { createNote } from './api/notesApi';
-import toast from 'react-hot-toast';
+import { applyTheme, watchSystemTheme } from './utils/theme';
+import { requestNotificationPermission } from './utils/notifications';
 
 function ProtectedLayoutInner() {
-  const handleSaveNote = async (msg) => {
-    try {
-      const title = msg.content.slice(0, 60) + (msg.content.length > 60 ? '…' : '');
-      await createNote(title, msg.content, msg.chat_id ?? null, msg.id ?? null);
-      toast.success('Saved as note!');
-    } catch {
-      toast.error('Failed to save note');
-    }
-  };
-
   return (
     <div className="flex h-screen overflow-hidden bg-gray-50">
       <Sidebar />
       <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
-        <Outlet context={{ onSaveNote: handleSaveNote }} />
+        <Outlet />
       </div>
     </div>
   );
 }
 
 function ProtectedLayout() {
-  const { user } = useAuth();
+  const { user, authReady } = useAuth();
+
+  // Apply the signed-in user's saved theme/accent as soon as it's known,
+  // and re-apply if the OS color scheme changes while on "System".
+  useEffect(() => {
+    if (!user) return;
+    applyTheme(user.theme, user.accent_color);
+    return watchSystemTheme(() => user.theme);
+  }, [user?.theme, user?.accent_color]);
+
+  // Ask for OS notification permission once, only if the user has notifications enabled.
+  useEffect(() => {
+    if (user?.notifications_enabled) requestNotificationPermission();
+  }, [user?.notifications_enabled]);
+
+  if (!authReady) return (
+    <div className="flex h-screen items-center justify-center bg-gray-50">
+      <div className="w-8 h-8 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin" />
+    </div>
+  );
   if (!user) return <Navigate to="/login" replace />;
   return (
     <ChatProvider>
@@ -42,9 +54,11 @@ function ProtectedLayout() {
   );
 }
 
-function WorkspaceRoute() {
-  const { onSaveNote } = useOutletContext() || {};
-  return <ChatWorkspace onSaveNote={onSaveNote} />;
+function AdminRoute() {
+  const { user, authReady } = useAuth();
+  if (!authReady) return null;
+  if (!user?.is_admin) return <Navigate to="/workspace" replace />;
+  return <Outlet />;
 }
 
 export default function App() {
@@ -61,14 +75,18 @@ export default function App() {
         <Routes>
           <Route path="/login" element={<AuthPage />} />
           <Route element={<ProtectedLayout />}>
-            {/* Legacy routes */}
-            <Route path="/" element={<DocumentsPage />} />
-            <Route path="/chat" element={<ChatPage />} />
-            {/* New workspace routes */}
-            <Route path="/workspace" element={<WorkspaceRoute />} />
-            <Route path="/notes" element={<NotesPage />} />
+            <Route path="/"          element={<DocumentsPage />} />
+            <Route path="/workspace" element={<DocumentsPage />} />
+            <Route path="/chat"      element={<ChatPage />} />
+            <Route path="/notes"     element={<NotesPage />} />
+            <Route path="/settings"  element={<SettingsPage />} />
+            <Route path="/archive"   element={<ArchivePage />} />
+            {/* Admin routes — extra client guard; server also checks is_admin */}
+            <Route element={<AdminRoute />}>
+              <Route path="/admin" element={<AdminPage />} />
+            </Route>
           </Route>
-          <Route path="*" element={<Navigate to="/" replace />} />
+          <Route path="*" element={<Navigate to="/workspace" replace />} />
         </Routes>
       </BrowserRouter>
     </AuthProvider>

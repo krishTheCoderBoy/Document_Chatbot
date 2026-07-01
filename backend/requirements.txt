@@ -21,6 +21,12 @@ sentence-transformers==3.3.1
 # LLM — OpenRouter uses the OpenAI-compatible SDK
 openai==1.57.2
 
+# BYOK — encryption & additional LLM providers
+cryptography==43.0.3
+anthropic==0.39.0
+google-generativeai==0.8.3
+boto3==1.35.71
+
 # Document extraction (already in extraction_copy venv — listed for reference)
 # fitz / PyMuPDF, pdfplumber, python-docx, openpyxl, python-pptx,
 # pandas, numpy, Pillow, opencv-python-headless, easyocr, langchain-core

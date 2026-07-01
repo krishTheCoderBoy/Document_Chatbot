@@ -6,12 +6,27 @@ export const listNotes = () =>
 export const getNote = (noteId) =>
   client.get(`/notes/${noteId}`).then(r => r.data);
 
+// USER_CREATED note
 export const createNote = (title, content, sourceChatId = null, sourceMessageId = null) =>
   client.post('/notes/create', {
     title,
     content,
+    source_type: 'USER_CREATED',
     source_chat_id: sourceChatId,
     source_message_id: sourceMessageId,
+  }).then(r => r.data);
+
+// AI_GENERATED note
+export const generateNote = (prompt, title = null, modelId = null) =>
+  client.post('/notes/generate', { prompt, title, model_id: modelId }).then(r => r.data);
+
+// FROM_EXISTING_NOTES
+export const createFromNotes = (sourceNoteIds, prompt, title = null, modelId = null) =>
+  client.post('/notes/create-from-notes', {
+    source_note_ids: sourceNoteIds,
+    prompt,
+    title,
+    model_id: modelId,
   }).then(r => r.data);
 
 export const updateNote = (noteId, title, content) =>

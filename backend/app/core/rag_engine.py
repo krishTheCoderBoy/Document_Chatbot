@@ -20,9 +20,42 @@ log = logging.getLogger(__name__)
 
 _embed_model: SentenceTransformer | None = None
 _chroma_client: chromadb.PersistentClient | None = None
+_openai_client = None       # OpenRouter client
+_local_llm_client = None    # Local LLM server client (192.168.11.97)
+
+# OpenRouter fallback when local is unavailable — only this model
+_OPENROUTER_FALLBACK_MODEL = "openai/gpt-oss-120b:free"
 
 
 # ─── Singleton helpers ────────────────────────────────────────────────────────
+
+def _get_openai_client():
+    """OpenRouter client — used as fallback when local LLM is unreachable."""
+    global _openai_client
+    if _openai_client is None:
+        from openai import OpenAI
+        _openai_client = OpenAI(
+            api_key=settings.OPENROUTER_API_KEY,
+            base_url="https://openrouter.ai/api/v1",
+        )
+    return _openai_client
+
+
+def _get_local_client():
+    """OpenAI-compatible client pointing at the local LLM server."""
+    global _local_llm_client
+    if _local_llm_client is None:
+        from openai import OpenAI
+        base = settings.LOCAL_LLM_URL.rstrip("/")
+        # Ensure it ends with /v1 for the OpenAI-compatible path
+        if not base.endswith("/v1"):
+            base = f"{base}/v1"
+        _local_llm_client = OpenAI(
+            api_key="local",   # most local servers accept any non-empty key
+            base_url=base,
+        )
+    return _local_llm_client
+
 
 def _get_embed_model() -> SentenceTransformer:
     global _embed_model
@@ -170,7 +203,9 @@ def ingest_into_kb_collection(kb_collection_name: str, document_collection_name:
             metadata={"hnsw:space": "cosine"},
         )
 
-    new_ids   = [f"kb_{kb_collection_name}_{i}" for i in range(len(docs))]
+    # Use existing count as offset so IDs never collide with previously added chunks
+    existing_count = kb_col.count()
+    new_ids   = [f"kb_{kb_collection_name}_{existing_count + i}" for i in range(len(docs))]
     new_metas = []
     for m in metas:
         nm = dict(m)
@@ -351,54 +386,75 @@ def _build_vision_prompt(question: str, screenshot_b64: str) -> list:
 
 # ─── LLM calls ────────────────────────────────────────────────────────────────
 
-def _call_openrouter(prompt: str | list, model: str) -> str:
-    from openai import OpenAI
-    client = OpenAI(
-        api_key=settings.OPENROUTER_API_KEY,
-        base_url="https://openrouter.ai/api/v1",
-    )
-    messages = prompt if isinstance(prompt, list) else [{"role": "user", "content": prompt}]
-    resp = client.chat.completions.create(
-        model=model,
-        messages=messages,
-        temperature=0.1,
-        max_tokens=1024,
-        extra_headers={
-            "HTTP-Referer": "http://localhost:5173",
-            "X-Title": "DocRAG",
-        },
-    )
-    return resp.choices[0].message.content.strip()
-
-
-def _call_with_fallback(prompt: str | list, requested_model: str) -> Tuple[str, str]:
-    """Try requested_model, fall back through all AVAILABLE_MODELS. Returns (answer, model_used)."""
+def _call_with_fallback(prompt: str | list, requested_model: str = "") -> Tuple[str, str]:
+    """
+    Routes to local Ollama or OpenRouter based on the selected model_id.
+    - model_id matches a "local" provider entry  → local Ollama server
+    - model_id is an OpenRouter model id         → OpenRouter
+    - local call fails                           → falls back to OpenRouter gpt-oss-120b
+    Returns (answer, model_used).
+    """
     from .config import AVAILABLE_MODELS
-    all_model_ids = [requested_model] + [
-        m.model_id for m in AVAILABLE_MODELS if m.model_id != requested_model
-    ]
-    last_error = None
-    for attempt_model in all_model_ids:
-        try:
-            answer = _call_openrouter(prompt, attempt_model)
-            return answer, attempt_model
-        except Exception as e:
-            err_str = str(e)
-            if "429" in err_str or "rate" in err_str.lower():
-                log.warning(f"Rate-limited on {attempt_model}, trying next…")
-                last_error = e
-                continue
-            if "404" in err_str or "No endpoints found" in err_str:
-                log.warning(f"Model unavailable {attempt_model}, trying next…")
-                last_error = e
-                continue
-            log.error(f"OpenRouter error ({attempt_model}): {e}")
-            return f"LLM error: {e}", attempt_model
+    messages = prompt if isinstance(prompt, list) else [{"role": "user", "content": prompt}]
 
-    return (
-        f"All models unavailable or rate-limited. Please wait and retry.\nLast error: {last_error}",
-        requested_model,
-    )
+    # Determine if the requested model is a local one
+    model_info = next((m for m in AVAILABLE_MODELS if m.model_id == requested_model), None)
+    is_local = model_info is not None and model_info.provider == "local"
+
+    # ── Local Ollama path ─────────────────────────────────────────────────────
+    if is_local and settings.LOCAL_LLM_URL:
+        try:
+            lc = _get_local_client()
+            resp = lc.chat.completions.create(
+                model=requested_model,
+                messages=messages,
+                temperature=0.1,
+                max_tokens=1024,
+            )
+            answer = resp.choices[0].message.content.strip()
+            log.info(f"Local LLM answered model={requested_model}")
+            return answer, requested_model
+        except Exception as e:
+            log.warning(f"Local LLM failed ({requested_model}): {e} — falling back to OpenRouter")
+            # Fall through to OpenRouter fallback below
+
+    # ── OpenRouter path ───────────────────────────────────────────────────────
+    # Use the requested model if it's an OpenRouter model, else use the fallback
+    openrouter_model = requested_model if (model_info and model_info.provider == "openrouter") else _OPENROUTER_FALLBACK_MODEL
+    try:
+        oc = _get_openai_client()
+        resp = oc.chat.completions.create(
+            model=openrouter_model,
+            messages=messages,
+            temperature=0.1,
+            max_tokens=1024,
+            extra_headers={
+                "HTTP-Referer": "http://localhost:5173",
+                "X-Title": "DocRAG",
+            },
+        )
+        answer = resp.choices[0].message.content.strip()
+        log.info(f"OpenRouter answered model={openrouter_model}")
+        return answer, openrouter_model
+    except Exception as e:
+        # If the chosen OpenRouter model failed, try the designated fallback
+        if openrouter_model != _OPENROUTER_FALLBACK_MODEL:
+            log.warning(f"OpenRouter model {openrouter_model} failed: {e} — trying fallback")
+            try:
+                oc = _get_openai_client()
+                resp = oc.chat.completions.create(
+                    model=_OPENROUTER_FALLBACK_MODEL,
+                    messages=messages,
+                    temperature=0.1,
+                    max_tokens=1024,
+                    extra_headers={"HTTP-Referer": "http://localhost:5173", "X-Title": "DocRAG"},
+                )
+                return resp.choices[0].message.content.strip(), _OPENROUTER_FALLBACK_MODEL
+            except Exception as e2:
+                log.error(f"All models failed: {e2}")
+                return f"LLM error: {e2}", _OPENROUTER_FALLBACK_MODEL
+        log.error(f"OpenRouter fallback also failed: {e}")
+        return f"LLM error: {e}", _OPENROUTER_FALLBACK_MODEL
 
 
 # ─── Main RAG entry points ────────────────────────────────────────────────────
