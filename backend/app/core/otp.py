@@ -4,9 +4,9 @@ In-memory OTP store + SMTP delivery.
 OTPs are 6-digit codes, valid for 10 minutes, max 3 attempts per code.
 Store is keyed by email; each entry is replaced when a new OTP is requested.
 """
+import logging
 import random
 import smtplib
-import logging
 from datetime import datetime, timedelta, timezone
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -51,31 +51,42 @@ def verify_otp(email: str, code: str) -> tuple[bool, str]:
 
     if datetime.now(timezone.utc) > entry["expires_at"]:
         _store.pop(email.lower(), None)
-        return False, "OTP has expired — please request a new one"
+        return False, "OTP has expired - please request a new one"
 
     entry["attempts"] += 1
     if entry["attempts"] > OTP_MAX_ATTEMPTS:
         _store.pop(email.lower(), None)
-        return False, "Too many incorrect attempts — please request a new OTP"
+        return False, "Too many incorrect attempts - please request a new OTP"
 
     if entry["code"] != code.strip():
         remaining = OTP_MAX_ATTEMPTS - entry["attempts"]
-        return False, f"Incorrect OTP — {remaining} attempt(s) remaining"
+        return False, f"Incorrect OTP - {remaining} attempt(s) remaining"
 
-    # Valid — consume it
+    # Valid - consume it
     _store.pop(email.lower(), None)
     return True, ""
 
 
+def _smtp_config_error() -> Optional[str]:
+    if not settings.SMTP_USER:
+        return "SMTP_USER is missing"
+    if "@" not in settings.SMTP_USER:
+        return "SMTP_USER must be a valid email address"
+    if not settings.SMTP_PASSWORD:
+        return "SMTP_PASSWORD is missing"
+    if not settings.SMTP_FROM:
+        return "SMTP_FROM is missing"
+    return None
+
+
 def _is_smtp_configured() -> bool:
-    u = settings.SMTP_USER or ""
-    p = settings.SMTP_PASSWORD or ""
-    return bool(u and p and "@" in u and "your-email" not in u and "example" not in u)
+    return _smtp_config_error() is None
 
 
 def _send_email(to: str, code: str):
-    if not _is_smtp_configured():
-        log.warning(f"SMTP not configured — OTP for {to} is: {code}")
+    config_error = _smtp_config_error()
+    if config_error:
+        log.warning(f"SMTP not configured ({config_error}) - OTP for {to} is: {code}")
         return
 
     msg = MIMEMultipart("alternative")
@@ -116,7 +127,10 @@ def _send_email(to: str, code: str):
             smtp.sendmail(settings.SMTP_USER, to, msg.as_string())
         log.info(f"OTP email sent to {to}")
     except Exception as e:
-        log.error(f"Failed to send OTP email to {to}: {e}")
+        log.error(
+            f"Failed to send OTP email to {to} using {settings.SMTP_HOST}:{settings.SMTP_PORT} "
+            f"as {settings.SMTP_USER}: {e}"
+        )
         raise
 
 
@@ -129,7 +143,7 @@ def _send_admin_request_email(to: str, requester_username: str, requester_email:
 
     plain = (
         f"User {requester_username} ({requester_email}) has requested admin access.\n\n"
-        "Log in to the Admin Panel → Users tab to promote them."
+        "Log in to the Admin Panel -> Users tab to promote them."
     )
     html = f"""
     <div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:32px;">
@@ -151,7 +165,7 @@ def _send_admin_request_email(to: str, requester_username: str, requester_email:
         </p>
       </div>
       <p style="color:#6b7280;font-size:14px;text-align:center;">
-        Log in to the <strong>Admin Panel → Users</strong> tab to promote this user.
+        Log in to the <strong>Admin Panel -> Users</strong> tab to promote this user.
       </p>
     </div>
     """
